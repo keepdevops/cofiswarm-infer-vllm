@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"log"
 	"net/http"
@@ -32,7 +33,9 @@ func main() {
 	})
 	mux.HandleFunc("/v1/info", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"engine":"vllm","stub":true,"note":"run deploy/Dockerfile for full vllm-metal"}`))
+		if err := json.NewEncoder(w).Encode(bus.Info("vllm")); err != nil {
+			log.Printf("infer-vllm: encode /v1/info: %v", err)
+		}
 	})
 
 	// Carrier presence (broker-free, default-off via COFISWARM_BRIDGE_URL): appear in the

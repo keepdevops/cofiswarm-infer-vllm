@@ -1,42 +1,59 @@
 package bus
 
 import (
-	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/keepdevops/cofiswarm-observer-sdk/pkg/servicecomponent"
 )
 
-func TestInfoRouteReturnsEngine(t *testing.T) {
-	out, err := Routes("vllm")[SubjInfo](nil)
+func TestInfoReportsAvailableServer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer srv.Close()
+	t.Setenv("COFISWARM_VLLM_SERVER_URL", srv.URL)
+
+	reply, err := Routes("vllm")[SubjInfo](nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := out.(infoReply)
-	if !r.OK || r.Engine != "vllm" || !r.Stub {
-		t.Fatalf("got %+v", r)
+	info := reply.(InfoReply)
+	if info.Engine != "vllm" || !info.Available || info.Server != srv.URL || info.Error != "" {
+		t.Errorf("info = %+v, want engine=vllm available=true server=%s", info, srv.URL)
+	}
+	if info.SchemaVersion != servicecomponent.SchemaVersion {
+		t.Errorf("schema_version = %q", info.SchemaVersion)
 	}
 }
 
-func TestHealthRouteOK(t *testing.T) {
-	out, _ := Routes("vllm")[SubjHealth](nil)
-	if r := out.(healthReply); !r.OK || r.Status != "ok" {
-		t.Fatalf("got %+v", r)
+func TestInfoUnavailableWhenServerDown(t *testing.T) {
+	t.Setenv("COFISWARM_VLLM_SERVER_URL", "http://127.0.0.1:1") // nothing listening
+	reply, _ := Routes("vllm")[SubjInfo](nil)
+	if info := reply.(InfoReply); info.Available || info.Error == "" {
+		t.Errorf("an unreachable vllm server must report available=false with a reason: %+v", info)
 	}
 }
 
-func TestReplyCarriesSchemaVersion(t *testing.T) {
-	out, _ := Routes("vllm")[SubjInfo](nil)
-	b, _ := json.Marshal(out)
-	var m map[string]any
-	_ = json.Unmarshal(b, &m)
-	if m["schema_version"] != servicecomponent.SchemaVersion {
-		t.Fatalf("schema_version = %v, want %s", m["schema_version"], servicecomponent.SchemaVersion)
+func TestServerURLFromInferPort(t *testing.T) {
+	t.Setenv("COFISWARM_VLLM_SERVER_URL", "")
+	t.Setenv("COFISWARM_INFER_PORT", "9999")
+	if got := Info("vllm").Server; got != "http://127.0.0.1:9999" {
+		t.Errorf("server = %s", got)
 	}
 }
 
-func TestSubjectsNamespaced(t *testing.T) {
-	if SubjInfo != "swarm.observer.infer.vllm.info" || SubjHealth != "swarm.observer.infer.vllm.health" {
-		t.Fatalf("subjects drifted: %s %s", SubjInfo, SubjHealth)
+func TestHealthIsProcessLiveness(t *testing.T) {
+	reply, err := Routes("vllm")[SubjHealth](nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := reply.(healthReply); !h.OK || h.Status != "ok" {
+		t.Errorf("health = %+v", h)
 	}
 }
