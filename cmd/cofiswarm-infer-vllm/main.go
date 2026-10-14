@@ -17,10 +17,15 @@ import (
 )
 
 func main() {
-	addr := flag.String("listen", ":8088", "health/metadata port (HTTP mode)")
+	addr := flag.String("listen", os.Getenv("COFISWARM_INFER_LISTEN"),
+		"health/metadata listen address, e.g. :9089 (or COFISWARM_INFER_LISTEN; required in HTTP mode)")
 	busMode := flag.Bool("bus", false, "announce + serve .infer.vllm.* on the NATS observer bus instead of HTTP")
 	natsURL := flag.String("nats", "nats://127.0.0.1:4222", "NATS URL (bus mode)")
 	flag.Parse()
+	if !*busMode && *addr == "" {
+		// No default: the old fixed ports collided with model servers (8087 gemma2b, 8090 embed).
+		log.Fatal("infer-vllm: set -listen or COFISWARM_INFER_LISTEN")
+	}
 
 	if *busMode {
 		serveBus(*natsURL)
