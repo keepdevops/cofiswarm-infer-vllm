@@ -1,59 +1,35 @@
+# Multi-stage image for the cofiswarm-infer-vllm Go sidecar.
+# Does not install or run vLLM; point COFISWARM_VLLM_SERVER_URL at a separate engine.
 
-FROM python:3.12-slim-bookworm AS builder
+FROM golang:1.25-bookworm AS build
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    git \
-    curl \
-    ca-certificates \
-    && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+WORKDIR /src
 
-WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
 
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir \
-        torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu && \
-        mlx-lm \
-        vllm \
-        "vllm-metal>=0.2.0" \
-        huggingface_hub[cli] \
-        fastapi uvicorn
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
+	-o /out/cofiswarm-infer-vllm ./cmd/cofiswarm-infer-vllm
 
-FROM python:3.12-slim-bookworm
+FROM debian:bookworm-slim
 
-COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
-COPY --from=builder /usr/local/bin /usr/local/bin
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends ca-certificates curl \
+	&& rm -rf /var/lib/apt/lists/* \
+	&& useradd --system --uid 1000 --create-home --home-dir /home/sidecar \
+		--shell /usr/sbin/nologin sidecar
 
-WORKDIR /app
+COPY --from=build /out/cofiswarm-infer-vllm /usr/local/bin/cofiswarm-infer-vllm
 
-RUN useradd -m -u 1000 vllm && chown -R vllm:vllm /app
-USER vllm
+USER sidecar
+WORKDIR /home/sidecar
 
-VOLUME ["/root/.cache/huggingface", "/models"]
+# Required in HTTP mode (no baked-in default in the binary).
+ENV COFISWARM_INFER_LISTEN=:9089
+EXPOSE 9089
 
-EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+	CMD curl -fsS http://127.0.0.1:9089/healthz || exit 1
 
-ENV MODEL="mlx-community/Qwen2.5-7B-Instruct-4bit" \
-    PORT=8000 \
-    GPU_MEMORY_UTILIZATION=0.72 \
-    MAX_MODEL_LEN=8192 \
-    MAX_NUM_SEQS=48 \
-    ENFORCE_EAGER=1 \
-    HF_TOKEN=""
-
-HEALTHCHECK --interval=30s --timeout=15s --start-period=180s --retries=15 \
-    CMD curl -f http://localhost:${PORT}/v1/models || exit 1
-
-CMD ["sh", "-c", "\
-    if [ -n \"$HF_TOKEN\" ]; then \
-        huggingface-cli login --token \"$HF_TOKEN\" --add-to-git-credential || true; \
-    fi && \
-    vllm serve \"$MODEL\" \
-        --port \"$PORT\" \
-        --gpu-memory-utilization \"$GPU_MEMORY_UTILIZATION\" \
-        --max-model-len \"$MAX_MODEL_LEN\" \
-        --max-num-seqs \"$MAX_NUM_SEQS\" \
-        --enforce-eager \"$ENFORCE_EAGER\" \
-        --host 0.0.0.0 \
-        --served-model-name \"$(basename $MODEL)\" \
-        ${EXTRA_ARGS:-}"]
+ENTRYPOINT ["cofiswarm-infer-vllm"]

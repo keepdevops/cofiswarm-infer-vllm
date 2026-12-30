@@ -43,6 +43,18 @@ make build
 
 Binary: `bin/cofiswarm-infer-vllm`
 
+### Docker
+
+`deploy/Dockerfile` builds this Go sidecar only (not vLLM). Multi-stage: compile in `golang:1.25-bookworm`, run as uid `1000` on `debian:bookworm-slim` with default `COFISWARM_INFER_LISTEN=:9089`.
+
+```bash
+docker build -f deploy/Dockerfile -t cofiswarm-infer-vllm .
+docker run --rm -p 9089:9089 cofiswarm-infer-vllm
+curl -sS http://127.0.0.1:9089/healthz   # -> ok
+```
+
+Override listen or engine target with `-e` / flags as needed (`COFISWARM_VLLM_SERVER_URL`, `-listen`, etc.). The image `HEALTHCHECK` probes `GET /healthz` on port `9089`.
+
 ## Usage
 
 Flags (`./bin/cofiswarm-infer-vllm -h`):
@@ -106,16 +118,15 @@ go test ./...      # unit tests under internal/bus (engine availability + health
 | `COFISWARM_INFER_PORT` | `internal/engine` | Port when URL unset (default `8000` → `http://127.0.0.1:8000`) |
 | `COFISWARM_BRIDGE_URL` | HTTP mode presence | Optional zmq-bridge base for observer roster; empty = no-op |
 
-`configs/infer-vllm.env.example` sets `COFISWARM_INFER_PORT` and `COFISWARM_INFER_HOST`. The Go binary does **not** read `COFISWARM_INFER_HOST`.
+`configs/infer-vllm.env.example` sets `COFISWARM_INFER_LISTEN` and `COFISWARM_INFER_PORT` (engine port when `COFISWARM_VLLM_SERVER_URL` is unset).
 
 The process does not load XDG config/state paths itself. `test/standalone/` is an XDG-shaped sandbox used only by layout tests (`test/scripts/env.sh`, `assert-layout.sh`).
 
 ## Status / limitations
 
-- **Sidecar only**: no inference API, no request proxying, no model loading.
-- **HTTP `/healthz` is process-only**; engine down still returns `ok`. Engine state belongs in `/v1/info` / `.info` (`available` + `error`).
-- **Bus mode** needs a live NATS broker; announce subjects are provided by `cofiswarm-observer-sdk`, not redefined here.
-- **`deploy/Dockerfile`** builds/runs a Python `vllm serve` image, not this Go binary. Its `pip install` block is broken as written (after installing CPU torch, the next line starts a bare `mlx-lm` shell command). It also mixes Linux `python:3.12-slim-bookworm` with `mlx-lm` / `vllm-metal`, which are not a coherent Linux CPU target. Treat it as unfinished packaging, not a supported path for this module.
+- **Sidecar only**: no inference API, no request proxying, no model loading. The Docker image likewise does **not** bundle vLLM.
+- **HTTP `/healthz` is process-only**; engine down still returns `ok`. Engine state belongs in `/v1/info` / `.info` (`available` + `error`). The container `HEALTHCHECK` matches that process-liveness contract.
+- **Bus mode** needs a live NATS broker; announce subjects are provided by `cofiswarm-observer-sdk`, not redefined here. The default container entrypoint is HTTP mode.
 - **`legacy/cpp/`** holds older C++ model-path validators (`validate_vllm_model`, `validate_docker_vllm_model`). Nothing in the Makefile or Go code builds or calls them.
 - No GitHub Actions / CI config in-repo.
 
